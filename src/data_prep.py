@@ -26,85 +26,44 @@ from configs.config import (
 
 # ── 1. Load iPinYou Data ──────────────────────────────────────────────────────
 
-IPINYOU_COLS = [
-    "bidid", "timestamp", "logtype", "ipinyouid",
-    "useragent", "IP", "region", "city", "adexchange",
-    "domain", "url", "urlid", "slotid", "slotwidth",
-    "slotheight", "slotvisibility", "slotformat", "slotprice",
-    "creative", "bidprice", "payprice", "keypage",
-    "advertiser", "usertags"
-]
-
-# Columns that exist only in winning bid logs (have payprice)
-CLICK_COLS = [
-    "bidid", "timestamp", "iPinyouid", "useragent", "IP",
-    "region", "city", "adexchange", "domain", "url",
-    "urlid", "slotid", "slotwidth", "slotheight",
-    "slotvisibility", "slotformat", "slotprice",
-    "creative", "bidprice", "payprice", "keypage",
-    "advertiser", "usertags", "click", "conversion"
-]
-
-
-def load_campaign(data_dir: str, campaign_id: str) -> pd.DataFrame:
-    """
-    Load bid logs and click logs for one campaign, merge them.
-    iPinYou stores bid logs and impression logs separately.
-    Win = bidprice >= payprice (second-price auction).
-    """
-    data_dir = Path(data_dir)
-
-    # Bid log — every auction the DSP participated in
-    bid_path = data_dir / f"bidlog.{campaign_id}.txt"
-    if not bid_path.exists():
-        # Try alternate naming convention
-        bid_path = data_dir / f"{campaign_id}" / "bid.log"
-
-    bid_df = pd.read_csv(
-        bid_path, sep="\t", header=None,
-        names=IPINYOU_COLS, low_memory=False
-    )
-    bid_df["campaign_id"] = campaign_id
-    bid_df["bidprice"] = pd.to_numeric(bid_df["bidprice"], errors="coerce")
-    bid_df["payprice"] = pd.to_numeric(bid_df["payprice"], errors="coerce")
-    bid_df["timestamp"] = pd.to_numeric(bid_df["timestamp"], errors="coerce")
-
-    # Derive win/loss from bid vs clearing price
-    bid_df["won"] = (bid_df["bidprice"] >= bid_df["payprice"]).astype(int)
-
-    # Click log — only won impressions that received clicks
-    click_path = data_dir / f"clicklog.{campaign_id}.txt"
-    if click_path.exists():
-        click_df = pd.read_csv(
-            click_path, sep="\t", header=None,
-            names=CLICK_COLS, low_memory=False
-        )
-        click_df["click"] = 1
-        bid_df = bid_df.merge(
-            click_df[["bidid", "click", "conversion"]],
-            on="bidid", how="left"
-        )
-    else:
-        bid_df["click"] = 0
-        bid_df["conversion"] = 0
-
-    bid_df["click"] = bid_df["click"].fillna(0).astype(int)
-    bid_df["conversion"] = bid_df["conversion"].fillna(0).astype(int)
-
-    return bid_df.sort_values("timestamp").reset_index(drop=True)
-
-
 def load_all_campaigns(data_dir: str) -> pd.DataFrame:
-    """Load and concatenate all configured campaigns."""
-    dfs = []
-    for cid in CAMPAIGNS:
-        try:
-            df = load_campaign(data_dir, cid)
-            print(f"Campaign {cid}: {len(df):,} auctions loaded")
-            dfs.append(df)
-        except Exception as e:
-            print(f"Campaign {cid} failed to load: {e}")
-    return pd.concat(dfs, ignore_index=True)
+    """
+    Load from the 300k subset CSV (single file format).
+    Columns: click, weekday, hour, bidid, logtype, userid, useragent, IP,
+             region, city, adexchange, domain, url, urlid, slotid, slotwidth,
+             slotheight, slotvisibility, slotformat, slotprice, creative,
+             bidprice, payprice, keypage, advertiser, usertag, ppayprice
+    Win = bidprice >= payprice (second-price auction).
+    advertiser column is used as campaign_id.
+    """
+    csv_path = Path(data_dir) / "ipinyou_subset_300k.csv"
+    df = pd.read_csv(csv_path, low_memory=False)
+
+    df["bidprice"]    = pd.to_numeric(df["bidprice"],  errors="coerce")
+    df["payprice"]    = pd.to_numeric(df["payprice"],  errors="coerce")
+    df["click"]       = pd.to_numeric(df["click"],     errors="coerce").fillna(0).astype(int)
+    df["won"]         = (df["bidprice"] >= df["payprice"]).astype(int)
+    df["conversion"]  = 0
+    df["campaign_id"] = df["advertiser"].astype(str)
+
+    # Sort by weekday + hour as a proxy for time ordering
+    df["timestamp"] = df["weekday"] * 24 + df["hour"]
+    df = df.sort_values(["campaign_id", "timestamp"]).reset_index(drop=True)
+
+    # Filter to configured campaigns if present, else use all
+    configured = [str(c) for c in CAMPAIGNS]
+    available  = df["campaign_id"].unique().tolist()
+    matched    = [c for c in configured if c in available]
+    if matched:
+        df = df[df["campaign_id"].isin(matched)]
+        print(f"Loaded campaigns: {matched}")
+    else:
+        print(f"Configured campaigns {configured} not found. Using all: {available[:5]}")
+
+    for cid, grp in df.groupby("campaign_id"):
+        print(f"Campaign {cid}: {len(grp):,} auctions")
+
+    return df.reset_index(drop=True)
 
 
 # ── 2. Build Campaign State Vectors ──────────────────────────────────────────
@@ -149,7 +108,7 @@ def build_campaign_states(df: pd.DataFrame) -> pd.DataFrame:
             bid_to_market = avg_bid / (avg_market + 1e-6)
 
             # Cyclical hour encoding
-            hour = int(str(camp.iloc[i]["timestamp"])[-6:-4]) if len(str(camp.iloc[i]["timestamp"])) >= 6 else 12
+            hour = int(camp.iloc[i]["hour"]) if "hour" in camp.columns else 12
             hour = max(0, min(23, hour))
             hour_sin = np.sin(2 * np.pi * hour / 24)
             hour_cos = np.cos(2 * np.pi * hour / 24)
