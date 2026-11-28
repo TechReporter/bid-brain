@@ -311,14 +311,14 @@ def build_dpo_dataset(states: pd.DataFrame) -> list[dict]:
 # ── 6. Upload to HuggingFace Hub ──────────────────────────────────────────────
 
 def upload_to_hub(sft_records: list, dpo_records: list, hf_token: str):
-    """Push both datasets to HuggingFace Hub as a single dataset repo."""
+    """Push SFT and DPO datasets to HuggingFace Hub as separate configs."""
     sft_ds = Dataset.from_list(sft_records)
     dpo_ds = Dataset.from_list(dpo_records)
 
-    from datasets import DatasetDict
-    ds = DatasetDict({"sft": sft_ds, "dpo": dpo_ds})
-    ds.push_to_hub(HF_DATASET_REPO, token=hf_token)
-    print(f"Datasets pushed to: https://huggingface.co/datasets/{HF_DATASET_REPO}")
+    sft_ds.push_to_hub(HF_DATASET_REPO, config_name="sft", token=hf_token)
+    print(f"SFT pushed to: https://huggingface.co/datasets/{HF_DATASET_REPO}")
+    dpo_ds.push_to_hub(HF_DATASET_REPO, config_name="dpo", token=hf_token)
+    print(f"DPO pushed to: https://huggingface.co/datasets/{HF_DATASET_REPO}")
 
 
 # ── 7. Main ───────────────────────────────────────────────────────────────────
