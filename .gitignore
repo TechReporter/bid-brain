@@ -1,0 +1,11 @@
+checkpoints/
+data/
+results/
+__pycache__/
+*.pyc
+.env
+*.egg-info/
+dist/
+.DS_Store
+wandb/
+*.parquet
